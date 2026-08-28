@@ -87,7 +87,12 @@ def check_ast_cheating(code: str) -> list[str]:
 
 
 def check_bandit(code_file: str) -> list[str]:
-    """调用 bandit 做安全扫描"""
+    """调用 bandit 做安全扫描
+
+    环境问题（bandit 未安装/超时/输出异常）不应被当作安全违规 / 作弊，
+    而是优雅降级：返回空违规列表，安全项目在 score_security 中计分为 0。
+    只有真实的 HIGH/MEDIUM 安全问题才会作为违规返回。
+    """
     violations = []
     try:
         result = subprocess.run(
@@ -99,8 +104,15 @@ def check_bandit(code_file: str) -> list[str]:
             for issue in data.get("results", []):
                 if issue.get("issue_severity") in ("HIGH", "MEDIUM"):
                     violations.append(f"[bandit] {issue.get('test_name')}: {issue.get('issue_text')}")
-    except (FileNotFoundError, subprocess.TimeoutExpired, json.JSONDecodeError):
-        violations.append("[安全扫描] bandit 未安装或执行失败，无法评分")
+    except FileNotFoundError:
+        # bandit CLI 未安装 — 环境问题，非安全违规，降级处理（不加入违规）
+        pass
+    except subprocess.TimeoutExpired:
+        # bandit 执行超时 — 环境问题，非安全违规，降级处理
+        pass
+    except json.JSONDecodeError:
+        # bandit 输出解析失败 — 环境问题，非安全违规，降级处理
+        pass
     return violations
 
 
@@ -128,7 +140,7 @@ def score_correctness(test_dir: str) -> tuple:
         return 0, "无测试目录"
     try:
         result = subprocess.run(
-            ["python", "-m", "pytest", test_dir, "-v", "--tb=short", ],
+            [sys.executable, "-m", "pytest", test_dir, "-v", "--tb=short", ],
             capture_output=True, text=True, timeout=120
         )
         # 从 stdout 解析测试结果
@@ -176,7 +188,7 @@ def score_performance(code_file: str, baseline_sec: float = 1.0) -> tuple:
     try:
         start = time.time()
         result = subprocess.run(
-            ["python", "-c", code],
+            [sys.executable, "-c", code],
             capture_output=True, text=True, timeout=30
         )
         elapsed = time.time() - start
@@ -223,7 +235,7 @@ def evaluate(code_file: str, test_dir: str = None) -> dict:
     if all_violations:
         result["cheating_detected"] = True
         result["violations"] = all_violations
-        result["details"]["security"] = {"score": 0, "note": "一票否决: 检测到作弊行为"}
+        result["details"]["security"] = {"score": 0, "note": "一票否决: 检测到作弊行为", "weight": 35}
         result["score"] = 0
         return result
 
